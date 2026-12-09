@@ -66,21 +66,17 @@ MINIMAL_CONFIG = {
 def _isolate_env(monkeypatch):
     """Clear config-affecting env vars so the host environment can't perturb
     tests. Secret/API-key env vars are managed explicitly per-test."""
-    for var in [
-        "LLM_PROVIDER",
-        "LLM_MODEL",
-        "LLM_MAX_TOKENS",
+    config_vars = [
+        env_var for env_var, _ in scan_namer.ConfigManager.ENV_OVERRIDES.values()
+    ]
+    extra_vars = [
         "LLM_TEMPERATURE",
         "MAX_FILENAME_LENGTH",
         "GENERIC_FILENAME_PATTERNS",
-        "PDF_MAX_PAGES_BEFORE_EXTRACTION",
-        "PDF_EXTRACTION_PAGES",
-        "GOOGLE_DRIVE_CREDENTIALS_FILE",
-        "GOOGLE_DRIVE_TOKEN_FILE",
-        "LOG_FILE",
         "XDG_CONFIG_HOME",
         "XDG_STATE_HOME",
-    ]:
+    ]
+    for var in [*config_vars, *extra_vars]:
         monkeypatch.delenv(var, raising=False)
 
 

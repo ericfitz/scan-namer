@@ -1,8 +1,11 @@
 import json
+from pathlib import Path
 
+import pypdf
+import pytest
 from conftest import MINIMAL_CONFIG
 
-import scan_namer  # noqa: F401  (kept for symmetry / future use)
+import scan_namer
 
 
 def test_env_override_wins_for_string(config, monkeypatch):
@@ -50,11 +53,52 @@ def test_no_override_returns_file_value(config):
     assert config.get("llm.provider") == "openai"
 
 
-def test_convert_bool_true_values(config):
-    assert config._convert_env_value("true", "auto_select_first_folder") is True
-    assert config._convert_env_value("yes", "auto_select_first_folder") is True
-    assert config._convert_env_value("1", "auto_select_first_folder") is True
+@pytest.mark.parametrize("raw", ["true", "TRUE", "yes", "1", "on"])
+def test_convert_bool_true_values(config, monkeypatch, raw):
+    monkeypatch.setenv("OCR_ENABLE_EMBEDDING", raw)
+    assert config.get("ocr.enable_embedding") is True
 
 
-def test_convert_bool_false_value(config):
-    assert config._convert_env_value("false", "auto_select_first_folder") is False
+@pytest.mark.parametrize("raw", ["false", "0", "no", "off"])
+def test_convert_bool_false_value(config, monkeypatch, raw):
+    monkeypatch.setenv("OCR_ENABLE_EMBEDDING", raw)
+    assert config.get("ocr.enable_embedding") is False
+
+
+def test_env_override_types_match_config_example(monkeypatch):
+    example_path = Path(__file__).resolve().parent.parent / "config.json.example"
+    example = json.loads(example_path.read_text())
+    cm = scan_namer.ConfigManager(str(example_path))
+
+    sample_values = {int: "123", bool: "false", str: "custom-value"}
+    for key_path, (
+        env_var,
+        declared_type,
+    ) in scan_namer.ConfigManager.ENV_OVERRIDES.items():
+        node = example
+        for part in key_path.split("."):
+            node = node[part]
+        assert declared_type is type(node), (
+            f"{key_path} declared as {declared_type.__name__}, "
+            f"but config.json.example has {type(node).__name__}"
+        )
+        monkeypatch.setenv(env_var, sample_values[declared_type])
+        got = cm.get(key_path)
+        assert type(got) is type(node), (
+            f"{key_path} ({env_var}) returned {got!r} ({type(got).__name__}), "
+            f"expected {type(node).__name__}"
+        )
+
+
+def test_ocr_min_text_per_page_env_override_works_in_pdf_detection(
+    config, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("OCR_MIN_TEXT_PER_PAGE", "50")
+    pdf_path = tmp_path / "blank.pdf"
+    writer = pypdf.PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    with open(pdf_path, "wb") as f:
+        writer.write(f)
+
+    proc = scan_namer.PDFProcessor(config)
+    assert proc.detect_image_only_pdf(str(pdf_path)) is True
