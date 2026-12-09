@@ -34,6 +34,11 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from pdf2image import convert_from_path
+from pypdf.generic import (
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+)
 
 
 def prefer_ipv4() -> None:
@@ -615,63 +620,206 @@ class PDFProcessor:
             logger.exception(f"Error detecting image-only PDF: {e}")
             return False
 
-    def perform_ocr(self, pdf_path: str, language: str | None = None) -> list[str]:
-        """Perform OCR on a PDF and return text for each page."""
-        ocr_results = []
+    def perform_ocr_with_layers(
+        self, pdf_path: str, language: str | None = None
+    ) -> tuple[list[str], list[bytes | None]]:
+        """Run OCR on each page, returning ``(texts, textonly_pdf_layers)``.
 
-        # Get OCR configuration
+        Uses Tesseract's ``textonly_pdf=1`` output so a single OCR pass produces
+        both extracted text and a word-positioned invisible PDF text layer per
+        page. Falls back to ``image_to_string`` (with a ``None`` layer) for any
+        page where PDF-layer generation fails.
+        """
+        ocr_texts: list[str] = []
+        ocr_layers: list[bytes | None] = []
+
         if language is None:
             language = self.config.get("ocr.language", "eng")
         dpi = self.config.get("ocr.dpi", 300)
 
         try:
-            # Convert PDF to images
             logger.info(f"Converting PDF to images for OCR (DPI: {dpi})...")
             images = convert_from_path(pdf_path, dpi=dpi)
 
-            # Perform OCR on each page
             for i, image in enumerate(images):
                 logger.debug(f"Performing OCR on page {i + 1}/{len(images)}...")
                 try:
-                    text = pytesseract.image_to_string(image, lang=language)
-                    ocr_results.append(text)
-                except Exception as e:
-                    logger.exception(f"OCR failed on page {i + 1}: {e}")
-                    ocr_results.append("")
+                    layer_bytes = pytesseract.image_to_pdf_or_hocr(
+                        image,
+                        lang=language,
+                        extension="pdf",
+                        config="-c textonly_pdf=1",
+                    )
+                    layer_page = pypdf.PdfReader(io.BytesIO(layer_bytes)).pages[0]
+                    ocr_texts.append(layer_page.extract_text() or "")
+                    ocr_layers.append(layer_bytes)
+                except Exception:
+                    logger.warning(
+                        f"textonly_pdf OCR failed on page {i + 1}; falling back to "
+                        "plain text OCR",
+                        exc_info=True,
+                    )
+                    try:
+                        text = pytesseract.image_to_string(image, lang=language)
+                        ocr_texts.append(text)
+                    except Exception as e:
+                        logger.exception(f"OCR failed on page {i + 1}: {e}")
+                        ocr_texts.append("")
+                    ocr_layers.append(None)
 
             logger.info(f"OCR completed on {len(images)} pages")
-            return ocr_results
+            return ocr_texts, ocr_layers
 
         except Exception as e:
             logger.exception(f"Error performing OCR: {e}")
-            return []
+            return [], []
+
+    def perform_ocr(self, pdf_path: str, language: str | None = None) -> list[str]:
+        """Perform OCR on a PDF and return text for each page."""
+        texts, _ = self.perform_ocr_with_layers(pdf_path, language=language)
+        return texts
+
+    @staticmethod
+    def _escape_pdf_text(text: str) -> str:
+        safe = text.encode("latin-1", errors="replace").decode("latin-1")
+        return safe.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    @classmethod
+    def _build_invisible_text_page(
+        cls, text: str, width: float, height: float
+    ) -> pypdf.PageObject:
+        """Create a 1-page PDF overlay containing ``text`` in invisible mode (3 Tr)."""
+        writer = pypdf.PdfWriter()
+        page = writer.add_blank_page(width=width, height=height)
+        font_dict = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+                NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+            }
+        )
+        page[NameObject("/Resources")] = DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject(
+                    {NameObject("/F1"): writer._add_object(font_dict)}
+                )
+            }
+        )
+        lines = [line for line in text.splitlines() if line.strip()]
+        start_y = max(height - 20.0, 12.0)
+        ops = [f"BT /F1 10.0 Tf 3 Tr 12.0 TL 10 {start_y:.1f} Td"]
+        for idx, line in enumerate(lines):
+            escaped = cls._escape_pdf_text(line)
+            ops.append(f"({escaped}) Tj" if idx == 0 else f"T* ({escaped}) Tj")
+        ops.append("ET")
+        stream = DecodedStreamObject()
+        stream.set_data("\n".join(ops).encode("latin-1"))
+        page[NameObject("/Contents")] = writer._add_object(stream)
+
+        buf = io.BytesIO()
+        writer.write(buf)
+        buf.seek(0)
+        return pypdf.PdfReader(buf).pages[0]
+
+    @staticmethod
+    def _layer_transform(
+        out_page: pypdf.PageObject, layer_page: pypdf.PageObject
+    ) -> pypdf.Transformation:
+        """Return the transform mapping upright ``layer_page`` onto ``out_page``."""
+        box = out_page.cropbox
+        ow = float(box.width)
+        oh = float(box.height)
+        tx = float(box.left)
+        ty = float(box.bottom)
+        lw = float(layer_page.mediabox.width)
+        lh = float(layer_page.mediabox.height)
+        if lw <= 0 or lh <= 0:
+            return pypdf.Transformation().translate(tx, ty)
+
+        rot = out_page.rotation % 360
+        if rot == 90:
+            return (
+                pypdf.Transformation()
+                .rotate(90)
+                .translate(lh, 0)
+                .scale(ow / lh, oh / lw)
+                .translate(tx, ty)
+            )
+        if rot == 180:
+            return (
+                pypdf.Transformation()
+                .rotate(180)
+                .translate(lw, lh)
+                .scale(ow / lw, oh / lh)
+                .translate(tx, ty)
+            )
+        if rot == 270:
+            return (
+                pypdf.Transformation()
+                .rotate(270)
+                .translate(0, lw)
+                .scale(ow / lh, oh / lw)
+                .translate(tx, ty)
+            )
+        return pypdf.Transformation().scale(ow / lw, oh / lh).translate(tx, ty)
 
     def create_searchable_pdf(
-        self, original_pdf_path: str, ocr_text_list: list[str], output_path: str
+        self,
+        original_pdf_path: str,
+        ocr_text_list: list[str],
+        output_path: str,
+        ocr_pdf_pages: list[bytes | None] | None = None,
     ) -> bool:
-        """Create a searchable PDF by adding OCR text as an invisible layer."""
+        """Create a searchable PDF by embedding an invisible OCR text layer per page.
+
+        Preserves original page images, dimensions, and page count. Uses
+        Tesseract's word-positioned ``textonly_pdf`` layers when supplied via
+        ``ocr_pdf_pages``, falling back to a ``pypdf`` invisible text overlay
+        from ``ocr_text_list``.
+        """
         try:
-            # Read original PDF
             with open(original_pdf_path, "rb") as input_file:
                 reader = pypdf.PdfReader(input_file)
                 writer = pypdf.PdfWriter()
 
-                # Process each page
                 for page_num, page in enumerate(reader.pages):
-                    # Create a new page with the same dimensions
-                    writer.add_page(page)
+                    out_page = writer.add_page(page)
+                    layer_page: pypdf.PageObject | None = None
 
-                    # If we have OCR text for this page, we'll add it as metadata
-                    # Note: pypdf does not directly support invisible text layers,
-                    # but we can add the text to the page's content stream in a way
-                    # that makes it searchable
-                    if page_num < len(ocr_text_list) and ocr_text_list[page_num]:
-                        # This is a simplified approach - in production, you might want
-                        # to use a more sophisticated library like reportlab for better
-                        # text layer handling
-                        pass
+                    if (
+                        ocr_pdf_pages is not None
+                        and page_num < len(ocr_pdf_pages)
+                        and ocr_pdf_pages[page_num]
+                    ):
+                        layer_reader = pypdf.PdfReader(
+                            io.BytesIO(ocr_pdf_pages[page_num])
+                        )
+                        if layer_reader.pages:
+                            layer_page = layer_reader.pages[0]
 
-                # Add metadata indicating OCR was performed
+                    if (
+                        layer_page is None
+                        and page_num < len(ocr_text_list)
+                        and ocr_text_list[page_num].strip()
+                    ):
+                        box = out_page.cropbox
+                        rot = out_page.rotation % 360
+                        vis_w, vis_h = (
+                            (float(box.height), float(box.width))
+                            if rot in (90, 270)
+                            else (float(box.width), float(box.height))
+                        )
+                        layer_page = self._build_invisible_text_page(
+                            ocr_text_list[page_num], vis_w, vis_h
+                        )
+
+                    if layer_page is not None:
+                        transform = self._layer_transform(out_page, layer_page)
+                        out_page.merge_transformed_page(
+                            layer_page, transform, over=False
+                        )
+
                 writer.add_metadata(
                     {
                         "/OCR": "Tesseract",
@@ -679,7 +827,6 @@ class PDFProcessor:
                     }
                 )
 
-                # Write the output file
                 with open(output_path, "wb") as output_file:
                     writer.write(output_file)
 
@@ -2188,6 +2335,7 @@ class ScanNamer:
             page_count = self.pdf_processor.get_page_count(temp_pdf_path)
             logger.info(f"Document has {page_count} pages")
 
+            ocr_text: str | None = None
             # Check if OCR embedding is enabled and PDF is image-only
             if self.enable_ocr_embedding and self.pdf_processor.detect_image_only_pdf(
                 temp_pdf_path
@@ -2197,81 +2345,93 @@ class ScanNamer:
                     "PDF..."
                 )
 
-                # Perform OCR
-                ocr_results = self.pdf_processor.perform_ocr(temp_pdf_path)
+                ocr_results, ocr_pdf_pages = self.pdf_processor.perform_ocr_with_layers(
+                    temp_pdf_path
+                )
 
                 if ocr_results:
-                    # Create searchable PDF
                     searchable_pdf_path = os.path.join(
                         temp_dir, f"searchable_{file_id}.pdf"
                     )
-                    if self.pdf_processor.create_searchable_pdf(
-                        temp_pdf_path, ocr_results, searchable_pdf_path
-                    ):
-                        # Upload the searchable PDF back to Google Drive
-                        if not self.dry_run:
-                            if self.drive_manager.update_file(
-                                file_id, searchable_pdf_path
-                            ):
+                    try:
+                        if self.pdf_processor.create_searchable_pdf(
+                            temp_pdf_path,
+                            ocr_results,
+                            searchable_pdf_path,
+                            ocr_pdf_pages=ocr_pdf_pages,
+                        ):
+                            if not self.dry_run:
+                                if self.drive_manager.update_file(
+                                    file_id, searchable_pdf_path
+                                ):
+                                    logger.info(
+                                        "Successfully uploaded searchable PDF to "
+                                        "Google Drive"
+                                    )
+                                else:
+                                    logger.error(
+                                        "Failed to upload searchable PDF to Google "
+                                        "Drive"
+                                    )
+                            else:
                                 logger.info(
-                                    "Successfully uploaded searchable PDF to Google "
+                                    "DRY RUN - Would upload searchable PDF to Google "
                                     "Drive"
                                 )
-                            else:
-                                logger.error(
-                                    "Failed to upload searchable PDF to Google Drive"
-                                )
-                        else:
-                            logger.info(
-                                "DRY RUN - Would upload searchable PDF to Google Drive"
-                            )
-
-                        # Clean up the searchable PDF
+                    finally:
                         if os.path.exists(searchable_pdf_path):
                             os.unlink(searchable_pdf_path)
 
-                        # Use OCR text for document analysis
-                        document_text = "\n\n".join(
-                            [
-                                f"--- Page {i + 1} ---\n{text}"
-                                for i, text in enumerate(ocr_results)
-                                if text.strip()
-                            ]
-                        )
-                        logger.info(
-                            f"Extracted {len(document_text)} characters from OCR"
-                        )
+                    pages_for_naming = (
+                        ocr_results[: self.pdf_processor.extraction_pages]
+                        if self.pdf_processor.should_extract(page_count)
+                        else ocr_results
+                    )
+                    ocr_text = "\n\n".join(
+                        f"--- Page {i + 1} ---\n{text.strip()}"
+                        for i, text in enumerate(pages_for_naming)
+                        if text.strip()
+                    )
+                    if ocr_text:
+                        logger.info(f"Extracted {len(ocr_text)} characters from OCR")
+                    else:
+                        ocr_text = None
                 else:
                     logger.warning(
                         "OCR produced no results, continuing with normal processing"
                     )
 
-            # Determine if we should use OCR or direct PDF upload
+            # Determine if we should use extracted/OCR text or direct PDF upload
             use_pdf_upload = self.no_ocr
             pdf_path_for_upload = None
 
             if not use_pdf_upload:
-                # Try to extract text from PDF for LLM analysis
-                if self.pdf_processor.should_extract(page_count):
-                    logger.info(
-                        f"Document has {page_count} pages, extracting text from first "
-                        f"{self.pdf_processor.extraction_pages}"
-                    )
-                    document_text = self.pdf_processor.extract_text(
-                        temp_pdf_path, self.pdf_processor.extraction_pages
-                    )
+                if ocr_text:
+                    document_text = ocr_text
                 else:
-                    logger.info(f"Document has {page_count} pages, extracting all text")
-                    document_text = self.pdf_processor.extract_text(temp_pdf_path)
+                    # Try to extract text from PDF for LLM analysis
+                    if self.pdf_processor.should_extract(page_count):
+                        logger.info(
+                            f"Document has {page_count} pages, extracting text from "
+                            f"first {self.pdf_processor.extraction_pages}"
+                        )
+                        document_text = self.pdf_processor.extract_text(
+                            temp_pdf_path, self.pdf_processor.extraction_pages
+                        )
+                    else:
+                        logger.info(
+                            f"Document has {page_count} pages, extracting all text"
+                        )
+                        document_text = self.pdf_processor.extract_text(temp_pdf_path)
 
-                # Check if text extraction failed
-                if not document_text.strip():
-                    logger.warning(
-                        "No text content extracted from PDF - falling back to PDF "
-                        "upload"
-                    )
-                    use_pdf_upload = True
-                    document_text = None
+                    # Check if text extraction failed
+                    if not document_text.strip():
+                        logger.warning(
+                            "No text content extracted from PDF - falling back to PDF "
+                            "upload"
+                        )
+                        use_pdf_upload = True
+                        document_text = None
 
             if use_pdf_upload:
                 # Prepare PDF for upload (use shortened version if applicable)
