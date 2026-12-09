@@ -2041,6 +2041,14 @@ class GoogleClient(BaseLLMClient):
 class LLMClientFactory:
     """Factory for creating LLM clients."""
 
+    PROVIDER_CLIENT_NAMES: ClassVar[dict[str, str]] = {
+        "xai": "XAIClient",
+        "anthropic": "AnthropicClient",
+        "openai": "OpenAIClient",
+        "google": "GoogleClient",
+        "lmstudio": "LMStudioClient",
+    }
+
     @staticmethod
     def create_client(
         config: ConfigManager,
@@ -2099,19 +2107,12 @@ class LLMClientFactory:
 
         logger.info(f"Using {provider} provider with model: {model}")
 
-        if provider == "xai":
-            return XAIClient(config, provider, model, max_tokens)
-        elif provider == "anthropic":
-            return AnthropicClient(config, provider, model, max_tokens)
-        elif provider == "openai":
-            return OpenAIClient(config, provider, model, max_tokens)
-        elif provider == "google":
-            return GoogleClient(config, provider, model, max_tokens)
-        elif provider == "lmstudio":
-            return LMStudioClient(config, provider, model, max_tokens)
-        else:
+        cls_name = LLMClientFactory.PROVIDER_CLIENT_NAMES.get(provider)
+        if cls_name is None:
             logger.error(f"No client implementation for provider: {provider}")
             sys.exit(1)
+        client_cls = globals()[cls_name]
+        return client_cls(config, provider, model, max_tokens)
 
 
 class ScanNamer:
@@ -2536,13 +2537,9 @@ class ScanNamer:
             raise
 
 
-def main() -> None:
-    """Entry point."""
-    # Avoid multi-minute stalls on networks with broken IPv6 routing (see
-    # prefer_ipv4 docstring). Affects Google Drive calls and every LLM provider.
-    prefer_ipv4()
-    load_dotenv()
-
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser."""
+    providers = ", ".join(LLMClientFactory.PROVIDER_CLIENT_NAMES)
     parser = argparse.ArgumentParser(
         description="Automatically rename scanned documents in Google Drive"
     )
@@ -2563,9 +2560,7 @@ def main() -> None:
     parser.add_argument(
         "--verbose", "-v", action="store_true", help="Enable verbose logging"
     )
-    parser.add_argument(
-        "--provider", help="LLM provider (xai, anthropic, openai, google)"
-    )
+    parser.add_argument("--provider", help=f"LLM provider ({providers})")
     parser.add_argument(
         "--model",
         help=(
@@ -2618,8 +2613,17 @@ def main() -> None:
         ),
         metavar="NAME",
     )
+    return parser
 
-    args = parser.parse_args()
+
+def main() -> None:
+    """Entry point."""
+    # Avoid multi-minute stalls on networks with broken IPv6 routing (see
+    # prefer_ipv4 docstring). Affects Google Drive calls and every LLM provider.
+    prefer_ipv4()
+    load_dotenv()
+
+    args = build_arg_parser().parse_args()
 
     if args.list_providers:
         try:
