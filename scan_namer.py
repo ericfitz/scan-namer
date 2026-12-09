@@ -931,6 +931,11 @@ class BaseLLMClient:
         }
 
 
+def derive_endpoint_base(endpoint: str, suffix: str = "/chat/completions") -> str:
+    """Return ``endpoint`` with trailing slashes and an optional ``suffix`` stripped."""
+    return endpoint.rstrip("/").removesuffix(suffix).rstrip("/")
+
+
 class XAIClient(BaseLLMClient):
     """X.AI (Grok) API client."""
 
@@ -947,19 +952,13 @@ class XAIClient(BaseLLMClient):
 
     def _files_url(self) -> str:
         """Derive the xAI Files API URL from the chat-completions endpoint."""
-        suffix = "/chat/completions"
         base = self.endpoint if isinstance(self.endpoint, str) else ""
-        if base.endswith(suffix):
-            base = base[: -len(suffix)]
-        return base.rstrip("/") + "/files"
+        return derive_endpoint_base(base) + "/files"
 
     def _responses_url(self) -> str:
         """Derive the xAI Responses API URL from the chat-completions endpoint."""
-        suffix = "/chat/completions"
         base = self.endpoint if isinstance(self.endpoint, str) else ""
-        if base.endswith(suffix):
-            base = base[: -len(suffix)]
-        return base.rstrip("/") + "/responses"
+        return derive_endpoint_base(base) + "/responses"
 
     def _analyze_pdf_via_files_api(
         self,
@@ -1714,15 +1713,7 @@ class LMStudioClient(OpenAIClient):
             )
             sys.exit(1)
 
-        # The openai SDK expects the base URL (e.g. http://localhost:1234/v1),
-        # not the full chat-completions URL. Strip a trailing slash first so
-        # configured endpoints like ".../chat/completions/" still match the
-        # suffix check, then strip the suffix, then strip any remaining slash.
-        suffix = "/chat/completions"
-        base_url = endpoint.rstrip("/")
-        if base_url.endswith(suffix):
-            base_url = base_url[: -len(suffix)]
-        base_url = base_url.rstrip("/")
+        base_url = derive_endpoint_base(endpoint)
 
         self.client = openai.OpenAI(api_key=self.api_key, base_url=base_url)
         logger.info(f"LM Studio client initialized: base_url={base_url}")
