@@ -429,7 +429,6 @@ class FilterChatModelsTests(unittest.TestCase):
         # Each provider should drop names containing the global substrings,
         # in addition to its own provider-specific rules.
         cases = [
-            # (provider, input, expected_kept)
             (
                 "anthropic",
                 ["claude-sonnet-4", "claude-image-preview"],

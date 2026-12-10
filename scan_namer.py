@@ -15,15 +15,11 @@ import re
 import socket
 import sys
 import tempfile
-from datetime import datetime
-
-# from pathlib import Path
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 import pypdf
 import pytesseract
-
-# ignore lint errors related to unresolved imports; using uv to avoid using venv
 import requests
 from dotenv import load_dotenv
 from google.auth.exceptions import GoogleAuthError
@@ -186,12 +182,10 @@ class ConfigManager:
 
     def get(self, key_path: str, default=None) -> Any:
         """Get configuration value using dot notation (e.g., 'llm.api_key')."""
-        # Check for environment variable override first
         env_value = self._get_env_override(key_path)
         if env_value is not None:
             return env_value
 
-        # Fall back to config file value
         keys = key_path.split(".")
         value = self.config
         for key in keys:
@@ -298,11 +292,9 @@ class GoogleDriveManager:
         creds_file = self._drive_file_path("credentials_file")
         scopes = self.config.get("google_drive.scopes")
 
-        # Load existing token
         if token_file and os.path.exists(token_file):
             creds = Credentials.from_authorized_user_file(token_file, scopes)
 
-        # If no valid credentials, get new ones
         if not creds or not creds.valid:
             if creds and creds.expired and creds.refresh_token:
                 try:
@@ -328,7 +320,6 @@ class GoogleDriveManager:
                 creds = flow.run_local_server(port=0)
                 logger.info("Completed Google Drive OAuth flow")
 
-            # Save the credentials
             if token_file:
                 self._write_token(token_file, creds.to_json())
                 logger.info(f"Saved credentials to {token_file}")
@@ -481,12 +472,9 @@ class GoogleDriveManager:
             logger.error("Google Drive service not initialized")
             return False
         try:
-            # Create media upload object
             media = MediaFileUpload(
                 file_path, mimetype="application/pdf", resumable=True
             )
-
-            # Update the file
             self.service.files().update(fileId=file_id, media_body=media).execute()
 
             logger.info(f"Updated file {file_id} with new content from {file_path}")
@@ -599,10 +587,7 @@ class PDFProcessor:
                     page_text = page.extract_text()
                     total_text_length += len(page_text.strip())
 
-            # Calculate average text per page
             avg_text_per_page = total_text_length / page_count if page_count > 0 else 0
-
-            # If average text per page is less than threshold, consider it image-only
             is_image_only = avg_text_per_page < min_text_per_page
 
             logger.debug(
@@ -849,7 +834,6 @@ class BaseLLMClient:
         self.config = config
         self.provider = provider
         self.model = model
-        # Use command line override if provided, otherwise fall back to config
         if max_tokens is not None:
             self.max_tokens = max_tokens
             logger.info(f"Using command line override: max_tokens = {max_tokens}")
@@ -1501,7 +1485,6 @@ class AnthropicClient(BaseLLMClient):
                 logger.error("Prompt config is required")
                 return None, {}
 
-            # Prepare message content based on available input
             if document_text:
                 user_message = (
                     f"{prompt_config.get('user_prompt', '')}\n\nDocument "
@@ -1762,7 +1745,6 @@ class OpenAIClient(BaseLLMClient):
                 logger.error("Prompt config is required")
                 return None, {}
 
-            # Prepare message content based on available input
             if document_text:
                 user_message = (
                     f"{prompt_config.get('user_prompt', '')}\n\nDocument "
@@ -1899,7 +1881,6 @@ class GoogleClient(BaseLLMClient):
         try:
             from google import genai
 
-            # Initialize Google Gen AI client for Vertex AI
             self.client = genai.Client(
                 project=self.project_id,
                 location=self.location,
@@ -1978,7 +1959,6 @@ class GoogleClient(BaseLLMClient):
             system_prompt = prompt_config.get("system_prompt", "")
             user_prompt = prompt_config.get("user_prompt", "")
 
-            # Prepare content based on available input
             if document_text:
                 full_prompt = (
                     f"{system_prompt}\n\n{user_prompt}\n\nDocument "
@@ -2119,7 +2099,6 @@ class LLMClientFactory:
 
         logger.info(f"Using {provider} provider with model: {model}")
 
-        # Create appropriate client
         if provider == "xai":
             return XAIClient(config, provider, model, max_tokens)
         elif provider == "anthropic":
@@ -2170,7 +2149,6 @@ class ScanNamer:
         self.pdf_processor = PDFProcessor(self.config)
         self.drive_manager = GoogleDriveManager(self.config)
 
-        # Validate --no-ocr flag with model capabilities
         if self.no_ocr and not self.llm_client.accepts_pdf():
             logger.warning(
                 f"Warning: --no-ocr flag used with model '{self.llm_client.model}' "
@@ -2194,8 +2172,6 @@ class ScanNamer:
 
     def _setup_logging(self) -> None:
         """Set up logging configuration."""
-        import datetime
-
         log_level = getattr(logging, self.config.get("logging.level", "INFO"))
         log_format = self.config.get(
             "logging.format", "%(asctime)s - %(levelname)s - %(message)s"
@@ -2213,16 +2189,13 @@ class ScanNamer:
             )
         os.makedirs(os.path.dirname(log_file), mode=0o700, exist_ok=True)
 
-        # Create custom formatter for RFC3339/ISO8601 with milliseconds
         class RFC3339Formatter(logging.Formatter):
             def formatTime(self, record, datefmt=None) -> str:  # noqa: N802 - overrides logging.Formatter API
-                dt = datetime.datetime.fromtimestamp(record.created, tz=datetime.UTC)
-                # Format with 3 decimal places for milliseconds
+                dt = datetime.fromtimestamp(record.created, tz=UTC)
                 return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
         formatter = RFC3339Formatter(log_format)
 
-        # Create handlers
         file_handler = logging.handlers.RotatingFileHandler(
             log_file,
             maxBytes=LOG_MAX_BYTES,
@@ -2234,53 +2207,34 @@ class ScanNamer:
         console_handler = logging.StreamHandler(sys.stdout)
         console_handler.setFormatter(formatter)
 
-        # Configure root logger
         logging.basicConfig(level=log_level, handlers=[file_handler, console_handler])
 
     def _is_generic_filename(self, filename: str) -> bool:
         """Check if filename appears to be generic/auto-generated."""
-        # Get patterns from environment variable or use defaults
         patterns_env = os.getenv("GENERIC_FILENAME_PATTERNS")
         if patterns_env:
             generic_patterns = [pattern.strip() for pattern in patterns_env.split(",")]
         else:
-            generic_patterns = [
-                "raven_scan",
-                # 'scan_',
-                # 'document_',
-                # 'img_',
-                # 'file_',
-            ]
+            generic_patterns = ["raven_scan"]
 
         filename_lower = filename.lower()
         return any(pattern in filename_lower for pattern in generic_patterns)
 
     def _clean_filename(self, filename: str) -> str:
         """Clean and validate filename from LLM response."""
-        import re
-
-        # Remove any quotes or extra whitespace
         filename = filename.strip().strip("\"'")
 
-        # Remove any file extension if present (we'll add .pdf later)
         if filename.lower().endswith(".pdf"):
             filename = filename[:-4]
 
-        # Replace invalid characters with underscores
         filename = re.sub(r'[<>:"/\\|?*]', "_", filename)
-
-        # Replace multiple underscores/spaces with single underscore
         filename = re.sub(r"[_\s]+", "_", filename)
-
-        # Remove leading/trailing underscores
         filename = filename.strip("_")
 
-        # Limit length to reasonable size
         max_length = int(os.getenv("MAX_FILENAME_LENGTH", "100"))
         if len(filename) > max_length:
             filename = filename[:max_length]
 
-        # Ensure it's not empty
         if not filename or filename.isspace():
             return ""
 
@@ -2305,27 +2259,23 @@ class ScanNamer:
         """Process a single document."""
         file_id = file_info["id"]
         original_name = file_info["name"]
-        document_text = None  # Initialize variable to avoid scope issues
+        document_text: str | None = None
 
         logger.info(f"Processing: {original_name}")
 
-        # Check if filename is generic
         if not self._is_generic_filename(original_name):
             logger.info(f"Skipping non-generic filename: {original_name}")
             return True
 
-        # Download the file
         temp_pdf_path = os.path.join(temp_dir, f"temp_{file_id}.pdf")
         if not self.drive_manager.download_file(file_id, temp_pdf_path):
             return False
 
         try:
-            # Get page count
             page_count = self.pdf_processor.get_page_count(temp_pdf_path)
             logger.info(f"Document has {page_count} pages")
 
             ocr_text: str | None = None
-            # Check if OCR embedding is enabled and PDF is image-only
             if self.enable_ocr_embedding and self.pdf_processor.detect_image_only_pdf(
                 temp_pdf_path
             ):
@@ -2390,7 +2340,6 @@ class ScanNamer:
                         "OCR produced no results, continuing with normal processing"
                     )
 
-            # Determine if we should use extracted/OCR text or direct PDF upload
             use_pdf_upload = self.no_ocr
             pdf_path_for_upload = None
 
@@ -2398,7 +2347,6 @@ class ScanNamer:
                 if ocr_text:
                     document_text = ocr_text
                 else:
-                    # Try to extract text from PDF for LLM analysis
                     if self.pdf_processor.should_extract(page_count):
                         logger.info(
                             f"Document has {page_count} pages, extracting text from "
@@ -2413,7 +2361,6 @@ class ScanNamer:
                         )
                         document_text = self.pdf_processor.extract_text(temp_pdf_path)
 
-                    # Check if text extraction failed
                     if not document_text.strip():
                         logger.warning(
                             "No text content extracted from PDF - falling back to PDF "
@@ -2423,9 +2370,7 @@ class ScanNamer:
                         document_text = None
 
             if use_pdf_upload:
-                # Prepare PDF for upload (use shortened version if applicable)
                 if self.pdf_processor.should_extract(page_count):
-                    # Create a shortened PDF for upload
                     shortened_pdf_path = os.path.join(
                         temp_dir, f"shortened_{file_id}.pdf"
                     )
@@ -2449,9 +2394,8 @@ class ScanNamer:
                     pdf_path_for_upload = temp_pdf_path
                     logger.info("Using full PDF for upload")
 
-            # Analyze with LLM
             prompt_config = self.prompts.get_prompt("document_naming")
-            if document_text:  # type: ignore
+            if document_text:
                 logger.info("Analyzing document using extracted text")
                 suggested_name, cost_info = self.llm_client.analyze_document(
                     document_text=document_text, prompt_config=prompt_config
@@ -2469,17 +2413,14 @@ class ScanNamer:
                 logger.error("Failed to get filename suggestion from LLM")
                 return False
 
-            # Clean and validate the suggested filename
             suggested_name = self._clean_filename(suggested_name)
             if not suggested_name:
                 logger.error("LLM returned invalid filename")
                 return False
 
-            # Ensure the filename has .pdf extension
             if not suggested_name.lower().endswith(".pdf"):
                 suggested_name += ".pdf"
 
-            # Log token costs
             logger.info(
                 f"Token usage - Prompt: {cost_info.get('prompt_tokens', 0)}, "
                 f"Completion: {cost_info.get('completion_tokens', 0)}, "
@@ -2495,12 +2436,10 @@ class ScanNamer:
                     print(f"  Download to: {local_path}")
                 return True
             else:
-                # Rename the file
                 if self.drive_manager.rename_file(file_id, suggested_name):
                     logger.info(
                         f"Successfully renamed: {original_name} -> {suggested_name}"
                     )
-                    # Download the renamed file if requested
                     if self.download_dir:
                         local_path = os.path.join(self.download_dir, suggested_name)
                         if self.drive_manager.download_file(file_id, local_path):
@@ -2515,10 +2454,8 @@ class ScanNamer:
                     return False
 
         finally:
-            # Clean up temp files
             if os.path.exists(temp_pdf_path):
                 os.unlink(temp_pdf_path)
-            # Clean up shortened PDF if it was created
             shortened_pdf_path = os.path.join(temp_dir, f"shortened_{file_id}.pdf")
             if os.path.exists(shortened_pdf_path):
                 os.unlink(shortened_pdf_path)
@@ -2547,7 +2484,6 @@ class ScanNamer:
                 logger.error("No folder selected")
                 return
 
-            # Get PDF files
             pdf_files = self.drive_manager.list_pdfs(folder_id)
             if not pdf_files:
                 logger.info("No PDF files found in selected folder")
@@ -2564,11 +2500,9 @@ class ScanNamer:
                 logger.info("No files with generic names found")
                 return
 
-            # In dry run mode, only process the first file
             if self.dry_run:
                 eligible_files = eligible_files[:1]
 
-            # Process files
             with tempfile.TemporaryDirectory() as temp_dir:
                 processed = 0
                 failed = 0
@@ -2585,7 +2519,6 @@ class ScanNamer:
                         )
                         failed += 1
 
-                # Summary
                 total_costs = self.llm_client.get_total_costs()
                 logger.info(
                     f"Processing complete - Processed: {processed}, Failed: {failed}"
@@ -2608,7 +2541,7 @@ def main() -> None:
     # Avoid multi-minute stalls on networks with broken IPv6 routing (see
     # prefer_ipv4 docstring). Affects Google Drive calls and every LLM provider.
     prefer_ipv4()
-    load_dotenv()  # Load environment variables from .env file
+    load_dotenv()
 
     parser = argparse.ArgumentParser(
         description="Automatically rename scanned documents in Google Drive"
@@ -2688,7 +2621,6 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    # Handle list-providers command
     if args.list_providers:
         try:
             config = ConfigManager(args.config)
@@ -2707,7 +2639,6 @@ def main() -> None:
             print(f"Error loading configuration: {e}")
             sys.exit(1)
 
-    # Handle list-models command
     if args.list_models:
         try:
             config = ConfigManager(args.config)
@@ -2747,7 +2678,6 @@ def main() -> None:
             print(f"Error loading configuration: {e}")
             sys.exit(1)
 
-    # Override log level if verbose
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
