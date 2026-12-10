@@ -72,14 +72,14 @@ class ResolveApiKeyTests(unittest.TestCase):
             result = update_models.resolve_api_key("MY_KEY", project_root=root)
         assert result is None
 
-    def test_file_takes_precedence_over_env(self):
+    def test_env_takes_precedence_over_file(self):
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, "MY_KEY")
             with open(path, "w") as f:
                 f.write("export MY_KEY=from-file\n")
             with mock.patch.dict(os.environ, {"MY_KEY": "from-env"}):
                 result = update_models.resolve_api_key("MY_KEY", project_root=root)
-        assert result == "from-file"
+        assert result == "from-env"
 
     def test_handles_file_without_export_keyword(self):
         # Some users may write `MY_KEY=value` without the export prefix
@@ -112,7 +112,7 @@ class ResolveApiKeyTests(unittest.TestCase):
             with open(path, "w") as f:
                 f.write("export MY_KEY=\n")
             result = update_models.resolve_api_key("MY_KEY", project_root=root)
-        assert result == ""
+        assert result is None
 
 
 class ReadApiKeyFileTests(unittest.TestCase):

@@ -117,46 +117,9 @@ _EXPORT_LINE_RE = re.compile(
 )
 
 
-def resolve_api_key(env_name: str, project_root: str = PROJECT_ROOT) -> str | None:
-    """Resolve an API key by trying a same-named file in project_root, then the
-    environment variable, then returning None.
-
-    Files are expected to be in shell-sourceable form: `export NAME=value`,
-    `source NAME=value` or `NAME=value`. Surrounding single or double quotes
-    are stripped.
-    """
-    file_path = os.path.join(project_root, env_name)
-    if os.path.isfile(file_path):
-        try:
-            with open(file_path) as f:
-                for line in f:
-                    m = _EXPORT_LINE_RE.match(line)
-                    if not m or m.group("name") != env_name:
-                        continue
-                    value = m.group("value")
-                    if (
-                        len(value) >= 2
-                        and value[0] == value[-1]
-                        and value[0] in ("'", '"')
-                    ):
-                        value = value[1:-1]
-                    return value
-        except OSError as e:
-            logger.warning("Could not read %s: %s", file_path, e)
-
-    return os.environ.get(env_name)
-
-
-def read_api_key_file(raw_path: Any, env_name: str) -> str | None:
-    """Read an API key from a provider's configured `api_key_file`.
-
-    `~` and `$VAR` references in the path are expanded and the result must be
-    absolute; anything else raises ValueError. The file holds a raw key or a
-    shell assignment (`[export|source] NAME=value`); an assignment of
-    `env_name` wins, else a lone assignment of another upper-case name. A missing or
-    unreadable file, or one with several non-matching assignments, logs a
-    warning and returns None.
-    """
+def expand_api_key_file_path(raw_path: Any) -> str:
+    """Expand ``~`` and ``$VAR`` in an ``api_key_file`` setting; require an
+    absolute path or raise ValueError."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError(
             f"api_key_file must be a non-empty path string, got {raw_path!r}"
@@ -168,11 +131,24 @@ def read_api_key_file(raw_path: Any, env_name: str) -> str | None:
         )
     if not os.path.isabs(path):
         raise ValueError(f"api_key_file {raw_path!r} must be an absolute path")
+    return path
+
+
+def parse_secret_file(
+    path: str, env_name: str, *, any_name: bool = False
+) -> str | None:
+    """Read a secret from a file holding a raw key or shell assignment.
+
+    Matches ``scan_namer.BaseLLMClient._parse_secret_file``: an assignment of
+    ``env_name`` wins; with ``any_name=True``, a lone assignment of another
+    upper-case variable is also accepted (several such assignments are
+    ambiguous and return None); otherwise the first non-empty line is used.
+    """
     try:
         with open(path) as f:
             lines = f.readlines()
     except OSError as e:
-        logger.warning("Could not read api_key_file %s: %s", path, e)
+        logger.warning("Could not read secret file %s: %s", path, e)
         return None
 
     matches = [m for m in (_EXPORT_LINE_RE.match(line) for line in lines) if m]
@@ -182,9 +158,9 @@ def read_api_key_file(raw_path: Any, env_name: str) -> str | None:
     matches = [m for m in matches if re.fullmatch(r"[A-Z_][A-Z0-9_]*", m.group("name"))]
     if named:
         chosen = named[0]
-    elif len(matches) == 1:
+    elif any_name and len(matches) == 1:
         chosen = matches[0]
-    elif matches:
+    elif any_name and matches:
         logger.warning(
             "api_key_file %s assigns several variables but not %s", path, env_name
         )
@@ -197,9 +173,33 @@ def read_api_key_file(raw_path: Any, env_name: str) -> str | None:
             value = value[1:-1]
         return value or None
     for line in lines:
-        if line.strip():
-            return line.strip()
+        stripped = line.strip()
+        if stripped:
+            return stripped
     return None
+
+
+def resolve_api_key(env_name: str, project_root: str | None = None) -> str | None:
+    """Resolve an API key from the environment, else a same-named file in
+    ``project_root`` (raw key or shell assignment). The environment wins."""
+    value = os.environ.get(env_name)
+    if value:
+        return value
+    root = PROJECT_ROOT if project_root is None else project_root
+    file_path = os.path.join(root, env_name)
+    if os.path.isfile(file_path):
+        return parse_secret_file(file_path, env_name, any_name=False)
+    return None
+
+
+def read_api_key_file(raw_path: Any, env_name: str) -> str | None:
+    """Read an API key from a provider's configured ``api_key_file``.
+
+    ``~`` and ``$VAR`` references in the path are expanded and the result must
+    be absolute; anything else raises ValueError.
+    """
+    path = expand_api_key_file_path(raw_path)
+    return parse_secret_file(path, env_name, any_name=True)
 
 
 def fetch_litellm_registry(url: str = LITELLM_REGISTRY_URL) -> dict[str, Any]:
@@ -1005,10 +1005,14 @@ def build_client(provider_name: str, provider_block: dict[str, Any]):
     if not api_endpoint:
         raise ValueError(f"Provider {provider_name!r} has no api_endpoint in config")
     api_key_env = provider_block.get("api_key_env")
+    # Validate api_key_file even when the environment variable is set.
+    raw_key_file = provider_block.get("api_key_file")
+    if raw_key_file is not None:
+        expand_api_key_file_path(raw_key_file)
     # The environment wins, then api_key_file, then the project-root file.
     api_key = os.environ.get(api_key_env) if api_key_env else None
-    if not api_key and provider_block.get("api_key_file") is not None:
-        api_key = read_api_key_file(provider_block["api_key_file"], api_key_env or "")
+    if not api_key and raw_key_file is not None:
+        api_key = read_api_key_file(raw_key_file, api_key_env or "")
     if not api_key and api_key_env:
         api_key = resolve_api_key(api_key_env)
     return cls(api_endpoint=api_endpoint, api_key=api_key)

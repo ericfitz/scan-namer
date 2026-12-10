@@ -906,7 +906,7 @@ class BaseLLMClient:
             return None
 
         assign = re.compile(
-            r"^\s*(?:(?:export|source)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$"
+            r"^\s*(?:(?:export|source)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$"
         )
         assignments = [m for m in (assign.match(line) for line in lines) if m]
         matching = [m for m in assignments if m.group(1) == env_var_name]
