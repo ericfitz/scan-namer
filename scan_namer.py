@@ -18,7 +18,7 @@ import tempfile
 from datetime import datetime
 
 # from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pypdf
 import pytesseract
@@ -128,6 +128,24 @@ def expand_config_path(key: str, raw: Any, require_absolute: bool = False) -> st
 class ConfigManager:
     """Manages configuration loading and validation."""
 
+    ENV_OVERRIDES: ClassVar[dict[str, tuple[str, type[int | bool | str]]]] = {
+        "llm.provider": ("LLM_PROVIDER", str),
+        "llm.model": ("LLM_MODEL", str),
+        "llm.max_tokens": ("LLM_MAX_TOKENS", int),
+        "pdf.max_pages_before_extraction": ("PDF_MAX_PAGES_BEFORE_EXTRACTION", int),
+        "pdf.extraction_pages": ("PDF_EXTRACTION_PAGES", int),
+        "ocr.enable_embedding": ("OCR_ENABLE_EMBEDDING", bool),
+        "ocr.min_text_per_page": ("OCR_MIN_TEXT_PER_PAGE", int),
+        "ocr.language": ("OCR_LANGUAGE", str),
+        "ocr.dpi": ("OCR_DPI", int),
+        "google_drive.credentials_file": ("GOOGLE_DRIVE_CREDENTIALS_FILE", str),
+        "google_drive.token_file": ("GOOGLE_DRIVE_TOKEN_FILE", str),
+        "logging.level": ("LOG_LEVEL", str),
+        "logging.format": ("LOG_FORMAT", str),
+        "logging.date_format": ("LOG_DATE_FORMAT", str),
+        "logging.file": ("LOG_FILE", str),
+    }
+
     def __init__(self, config_file: str | None = None):
         if config_file is None:
             config_file = default_config_file()
@@ -185,53 +203,33 @@ class ConfigManager:
 
     def _get_env_override(self, key_path: str) -> Any:
         """Check for environment variable override for a config key."""
-        # Map config keys to environment variable names
-        env_mappings = {
-            "llm.provider": "LLM_PROVIDER",
-            "llm.model": "LLM_MODEL",
-            "llm.max_tokens": "LLM_MAX_TOKENS",
-            "pdf.max_pages_before_extraction": "PDF_MAX_PAGES_BEFORE_EXTRACTION",
-            "pdf.extraction_pages": "PDF_EXTRACTION_PAGES",
-            "ocr.enable_embedding": "OCR_ENABLE_EMBEDDING",
-            "ocr.min_text_per_page": "OCR_MIN_TEXT_PER_PAGE",
-            "ocr.language": "OCR_LANGUAGE",
-            "ocr.dpi": "OCR_DPI",
-            "google_drive.credentials_file": "GOOGLE_DRIVE_CREDENTIALS_FILE",
-            "google_drive.token_file": "GOOGLE_DRIVE_TOKEN_FILE",
-            "logging.level": "LOG_LEVEL",
-            "logging.format": "LOG_FORMAT",
-            "logging.date_format": "LOG_DATE_FORMAT",
-            "logging.file": "LOG_FILE",
-        }
+        spec = self.ENV_OVERRIDES.get(key_path)
+        if spec is None:
+            return None
+        env_var, value_type = spec
+        env_value = os.getenv(env_var)
+        if env_value is None:
+            return None
+        return self._convert_env_value(env_value, key_path, value_type)
 
-        env_var = env_mappings.get(key_path)
-        if env_var:
-            env_value = os.getenv(env_var)
-            if env_value is not None:
-                # Convert string values to appropriate types
-                return self._convert_env_value(env_value, key_path)
-
-        return None
-
-    def _convert_env_value(self, value: str, key_path: str) -> Any:
+    def _convert_env_value(
+        self, value: str, key_path: str, value_type: type | None = None
+    ) -> Any:
         """Convert environment variable string to appropriate type."""
-        # Integer conversions
-        if key_path in [
-            "llm.max_tokens",
-            "pdf.max_pages_before_extraction",
-            "pdf.extraction_pages",
-        ]:
+        if value_type is None:
+            spec = self.ENV_OVERRIDES.get(key_path)
+            value_type = spec[1] if spec is not None else str
+
+        if value_type is bool:
+            return value.lower() in ("true", "1", "yes", "on")
+
+        if value_type is int:
             try:
                 return int(value)
             except ValueError:
                 logger.warning(f"Invalid integer value for {key_path}: {value}")
                 return None
 
-        # Boolean conversions
-        if key_path in ["auto_select_first_folder"]:
-            return value.lower() in ("true", "1", "yes", "on")
-
-        # String values (no conversion needed)
         return value
 
 
