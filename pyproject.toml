@@ -53,6 +53,7 @@ select = [
     "S",    # flake8-bandit
     "SIM",  # flake8-simplify
     "RUF",  # Ruff-specific rules
+    "FURB188",  # prefer str.removeprefix/removesuffix over manual slices
 ]
 
 [tool.ruff.lint.per-file-ignores]

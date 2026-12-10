@@ -803,16 +803,49 @@ class ProbeResultTests(unittest.TestCase):
 
 class EndpointRootTests(unittest.TestCase):
     def test_replaces_chat_completions(self):
-        assert (
-            update_models.derive_models_url("http://localhost:1234/v1/chat/completions")
-            == "http://localhost:1234/v1/models"
-        )
+        for endpoint in (
+            "http://localhost:1234/v1/chat/completions",
+            "http://localhost:1234/v1/chat/completions/",
+        ):
+            with self.subTest(endpoint=endpoint):
+                assert (
+                    update_models.derive_models_url(endpoint)
+                    == "http://localhost:1234/v1/models"
+                )
 
     def test_appends_models_when_no_chat_completions(self):
-        assert (
-            update_models.derive_models_url("https://api.example.com/v1")
-            == "https://api.example.com/v1/models"
-        )
+        for endpoint in (
+            "https://api.example.com/v1",
+            "https://api.example.com/v1/",
+        ):
+            with self.subTest(endpoint=endpoint):
+                assert (
+                    update_models.derive_models_url(endpoint)
+                    == "https://api.example.com/v1/models"
+                )
+
+    def test_xai_derived_urls_strip_trailing_slash(self):
+        for endpoint in (
+            "https://api.x.ai/v1/chat/completions",
+            "https://api.x.ai/v1/chat/completions/",
+            "https://api.x.ai/v1/",
+        ):
+            with self.subTest(endpoint=endpoint):
+                client = update_models.XAIProvider(api_endpoint=endpoint, api_key="k")
+                assert client.models_url == "https://api.x.ai/v1/models"
+                assert client._files_url() == "https://api.x.ai/v1/files"
+                assert client._responses_url() == "https://api.x.ai/v1/responses"
+
+    def test_lmstudio_rich_models_url_strips_trailing_slash(self):
+        for endpoint in (
+            "http://localhost:1234/v1/chat/completions",
+            "http://localhost:1234/v1/chat/completions/",
+        ):
+            with self.subTest(endpoint=endpoint):
+                client = update_models.LMStudioProvider(
+                    api_endpoint=endpoint, api_key=None
+                )
+                assert client._rich_models_url == "http://localhost:1234/api/v0/models"
 
 
 class OpenAICompatProviderTests(unittest.TestCase):

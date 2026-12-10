@@ -1,4 +1,9 @@
+import json
+from unittest import mock
+
 import pypdf
+import pytest
+from conftest import MINIMAL_CONFIG
 
 import scan_namer
 
@@ -60,13 +65,40 @@ def test_should_extract_above_threshold(config):
     assert proc.should_extract(4) is True
 
 
-def test_files_url_strips_chat_completions_suffix():
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://api.x.ai/v1/chat/completions",
+        "https://api.x.ai/v1/chat/completions/",
+        "https://api.x.ai/v1",
+        "https://api.x.ai/v1/",
+    ],
+)
+def test_xai_derived_urls_handle_suffix_and_trailing_slash(endpoint):
     client = object.__new__(scan_namer.XAIClient)
-    client.endpoint = "https://api.x.ai/v1/chat/completions"
+    client.endpoint = endpoint
     assert client._files_url() == "https://api.x.ai/v1/files"
+    assert client._responses_url() == "https://api.x.ai/v1/responses"
 
 
-def test_files_url_without_suffix():
-    client = object.__new__(scan_namer.XAIClient)
-    client.endpoint = "https://api.x.ai/v1"
-    assert client._files_url() == "https://api.x.ai/v1/files"
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://localhost:1234/v1/chat/completions",
+        "http://localhost:1234/v1/chat/completions/",
+        "http://localhost:1234/v1",
+        "http://localhost:1234/v1/",
+    ],
+)
+def test_lmstudio_base_url_handles_suffix_and_trailing_slash(config_factory, endpoint):
+    cfg_dict = json.loads(json.dumps(MINIMAL_CONFIG))
+    cfg_dict["llm"]["providers"]["lmstudio"] = {
+        "api_endpoint": endpoint,
+        "api_key_env": "LMSTUDIO_API_KEY",
+        "available_models": ["gemma"],
+        "default_model": "gemma",
+    }
+    cfg = config_factory(cfg_dict)
+    with mock.patch("openai.OpenAI") as mock_openai:
+        scan_namer.LMStudioClient(cfg, "lmstudio", "gemma")
+    assert mock_openai.call_args.kwargs["base_url"] == "http://localhost:1234/v1"

@@ -310,7 +310,7 @@ def filter_chat_models(provider: str, model_ids: list[str]) -> list[str]:
 
     def _norm(mid: str) -> str:
         # Some APIs return ids with a "models/" prefix (Google in particular)
-        return mid[len("models/") :] if mid.startswith("models/") else mid
+        return mid.removeprefix("models/")
 
     def _name_excluded(mid: str) -> bool:
         base = _norm(mid).lower()
@@ -481,12 +481,15 @@ _IMAGE_REJECTION_MARKERS = (
 )
 
 
+def derive_endpoint_base(api_endpoint: str, suffix: str = "/chat/completions") -> str:
+    """Return ``api_endpoint`` with trailing slashes and an optional ``suffix``
+    stripped."""
+    return api_endpoint.rstrip("/").removesuffix(suffix).rstrip("/")
+
+
 def derive_models_url(api_endpoint: str) -> str:
     """Given a chat-completions endpoint, return the corresponding /models URL."""
-    suffix = "/chat/completions"
-    if api_endpoint.endswith(suffix):
-        return api_endpoint[: -len(suffix)] + "/models"
-    return api_endpoint.rstrip("/") + "/models"
+    return derive_endpoint_base(api_endpoint) + "/models"
 
 
 def _is_capability_rejection(body_text: str, kind: str) -> bool:
@@ -607,18 +610,10 @@ class XAIProvider(OpenAICompatProvider):
     name = "xai"
 
     def _files_url(self) -> str:
-        suffix = "/chat/completions"
-        base = self.api_endpoint
-        if base.endswith(suffix):
-            base = base[: -len(suffix)]
-        return base.rstrip("/") + "/files"
+        return derive_endpoint_base(self.api_endpoint) + "/files"
 
     def _responses_url(self) -> str:
-        suffix = "/chat/completions"
-        base = self.api_endpoint
-        if base.endswith(suffix):
-            base = base[: -len(suffix)]
-        return base.rstrip("/") + "/responses"
+        return derive_endpoint_base(self.api_endpoint) + "/responses"
 
     def probe(self, model: str, kind: str) -> ProbeResult:
         if kind != "pdf":
@@ -701,8 +696,9 @@ class LMStudioProvider(OpenAICompatProvider):
         # /api/v0/models.
         # Fall back gracefully if the endpoint doesn't match the expected shape.
         suffix = "/v1/chat/completions"
-        if self.api_endpoint.endswith(suffix):
-            return self.api_endpoint[: -len(suffix)] + "/api/v0/models"
+        normalized = self.api_endpoint.rstrip("/")
+        if normalized.endswith(suffix):
+            return derive_endpoint_base(normalized, suffix) + "/api/v0/models"
         return None
 
     def list_models(self) -> list[str]:
@@ -905,8 +901,7 @@ class GoogleProvider:
                 mid = entry.get("name") or entry.get("id")
                 if not mid:
                     continue
-                if mid.startswith("models/"):
-                    mid = mid[len("models/") :]
+                mid = mid.removeprefix("models/")
                 ids.append(mid)
             page_token = data.get("nextPageToken")
             if not page_token:
